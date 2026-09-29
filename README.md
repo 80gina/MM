@@ -71,9 +71,68 @@
 
 ## 시스템 아키텍처
 
-![시스템 아키텍처](docs/architecture.svg)
+```mermaid
+flowchart TD
+    U["사용자<br/>모바일 · PC"]
 
-설계 근거는 [아키텍처 문서](docs/architecture.md)에 정리했습니다.
+    subgraph FRONT["① 프론트엔드 — 기기 안"]
+        FE["dist/ 화면<br/>PWA · 오프라인"]
+        LS[("localStorage<br/>일기 원문 · 기록")]
+    end
+
+    subgraph SERVER["② 서버 — FastAPI"]
+        API["server.py<br/>라우팅 · 상태 공개"]
+        AG["coach_agent.py<br/>도구 순차 호출"]
+        DD["diary_draft.py<br/>동의 후 원문 사용"]
+    end
+
+    subgraph TOOLS["③ Agent 도구"]
+        T1["analyze_emotion"]
+        T2["retrieve_grounding"]
+        T3["generate_coach_message"]
+        T4["recommend_healing"]
+    end
+
+    subgraph STORE["④ 모델 · 지식 · 저장"]
+        M[("KcELECTRA<br/>감정 6종 분류")]
+        R[("RAG 지식베이스<br/>출처 부착")]
+        G[("코디세이 생성형 API<br/>출처 안에서만")]
+        MEM[("Long-term Memory<br/>동의 · 30일 만료")]
+    end
+
+    U --> FE
+    FE -.기기에 보관.-> LS
+    FE -->|POST /api/agent/coach| API
+    FE -->|동의 후 /api/diary/organizer-draft| DD
+    API --> AG
+    AG --> T1 --> M
+    AG --> T2 --> R
+    AG --> T3 --> G
+    T2 -.출처 카드 3장.-> T3
+    AG --> T4 --> MEM
+    DD --> G
+    DD -.수정 가능한 초안.-> LS
+
+    classDef device fill:#EAF3EA,stroke:#7FA07F,color:#1B2559
+    classDef srv fill:#EEF1F7,stroke:#8C9BBA,color:#1B2559
+    classDef tool fill:#FFF4E6,stroke:#D8A46A,color:#1B2559
+    classDef data fill:#F4EDF7,stroke:#A98CBA,color:#1B2559
+    class FE,LS device
+    class API,AG,DD srv
+    class T1,T2,T3,T4 tool
+    class M,R,G,MEM data
+
+    style FRONT fill:#FBFCFB,stroke:#C9D2E3,color:#5A6478
+    style SERVER fill:#FBFCFD,stroke:#C9D2E3,color:#5A6478
+    style TOOLS fill:#FDFCFA,stroke:#C9D2E3,color:#5A6478
+    style STORE fill:#FCFBFD,stroke:#C9D2E3,color:#5A6478
+```
+
+**일기 원문은 기기 안에 남습니다.** 분석 요청 때 서버로 보내지만 서버 DB에 저장하지 않고,
+생성형 AI에는 감정 라벨·스트레스·출처 카드 3장만 전달합니다.
+원문이 외부 AI로 가는 경로는 사용자가 초안 버튼을 눌러 **별도로 동의한 경우 하나뿐**입니다.
+
+설계 근거와 대안 비교는 [아키텍처 문서](docs/architecture.md)에 정리했습니다.
 
 ---
 
@@ -163,6 +222,42 @@ generation: llm_grounded   ·  11.9초  ·  모델 gpt-5-mini (코디세이 제�
 | 배포 | Docker → Hugging Face Spaces (`yellowmug/mindily`) |
 
 선정 이유는 [기획서 5장](docs/기획서.md)에 정리했습니다.
+
+---
+
+## 저장소 구조
+
+```
+MM/
+├── server.py                  FastAPI 진입점 — 라우팅 · 검증 · 상태 공개
+├── coach_agent.py             AI Agent — 의도를 판별해 아래 모듈을 도구로 호출
+│
+├── rag.py                     RAG 검색 — 감정·스트레스로 출처 카드 3장 선별
+├── healing_knowledge.py       활동 지식베이스 (NHS · WHO · RHS 출처와 링크)
+├── comfort_knowledge.py       저작권 만료 인용구 · 추천 꽃과 향
+├── llm.py                     생성형 AI 어댑터 — 출처 접지 · 안전 필터 · 자동 폴백
+├── diary_draft.py             동의 후 일기 기반 정리 초안 · 사건 요약
+├── memory_db.py               Long-term Memory — 선호 활동, 30일 자동 만료
+├── feedback_db.py             만족도 · 의견 익명 집계
+│
+├── dist/                      프론트엔드 — 빌드 체인 없이 그대로 배포
+│   ├── index.html             4개 화면 · 무드 미터 · 다이얼로그
+│   ├── app.js                 API 호출 · 그래프 · 보고서 · 자연의 소리 합성
+│   ├── styles.css
+│   ├── manifest.webmanifest   PWA 설치 정보
+│   └── sw.js                  서비스 워커 — 화면 자원만 캐시, /api/* 는 캐시하지 않음
+│
+├── test_*.py                  계층별 검증 (api · agent · rag · llm · memory · packaging)
+├── evidence/                  위 검증의 실행 결과 JSON — 문서의 수치는 모두 여기서 나옴
+├── docs/                      제출 문서 · 발표자료 · 시연 영상 · 아키텍처
+│
+├── Dockerfile                 모델을 이미지에 동봉 → 콜드스타트 제거
+├── push_to_huggingface.cmd    Space 배포 (Windows, 더블클릭)
+└── push_to_github.cmd         GitHub 푸시 (Windows, 더블클릭)
+```
+
+`server.py` 아래 7개 모듈은 모두 루트에 나란히 있습니다. 계층이 아니라 **호출 관계**로 묶어 적었습니다.
+`models/` 와 `data/` 는 용량이 커서 저장소에 포함하지 않으며, 최초 실행 시 자동으로 내려받습니다.
 
 ---
 
